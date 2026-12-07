@@ -3,35 +3,73 @@
 #include <stdlib.h>
 #include <string.h>
 
-void lista_inicializar(ListaEstacionamento *lista, size_t capacidade)
+typedef struct NoEstacionamento {
+    Veiculo veiculo;
+    struct NoEstacionamento *proximo;
+} NoEstacionamento;
+
+struct ListaEstacionamento {
+    NoEstacionamento *inicio;
+    NoEstacionamento *fim;
+    size_t qtde;
+    size_t capacidade_maxima;
+};
+
+ListaEstacionamento *lista_criar(size_t capacidade)
 {
+    ListaEstacionamento *lista;
+
+    if (capacidade == 0) {
+        return NULL;
+    }
+    lista = (ListaEstacionamento *)malloc(sizeof(ListaEstacionamento));
     if (lista == NULL) {
-        return;
+        return NULL;
     }
     lista->inicio = NULL;
     lista->fim = NULL;
     lista->qtde = 0;
     lista->capacidade_maxima = capacidade;
+    return lista;
 }
 
-Veiculo *lista_buscar(ListaEstacionamento *lista, const char *placa)
+void lista_destruir(ListaEstacionamento *lista)
 {
-    NoEstacionamento *atual;
-
-    if (lista == NULL || placa == NULL) {
-        return NULL;
+    if (lista != NULL) {
+        lista_limpar(lista);
+        free(lista);
     }
+}
+
+size_t lista_quantidade(const ListaEstacionamento *lista)
+{
+    return lista == NULL ? 0 : lista->qtde;
+}
+
+size_t lista_capacidade(const ListaEstacionamento *lista)
+{
+    return lista == NULL ? 0 : lista->capacidade_maxima;
+}
+
+int lista_definir_capacidade(ListaEstacionamento *lista, size_t capacidade)
+{
+    if (lista == NULL || capacidade == 0 || capacidade < lista->qtde) {
+        return 0;
+    }
+    lista->capacidade_maxima = capacidade;
+    return 1;
+}
+
+static int lista_contem(const ListaEstacionamento *lista, const char *placa)
+{
+    const NoEstacionamento *atual;
+
     for (atual = lista->inicio; atual != NULL; atual = atual->proximo) {
         if (strcmp(atual->veiculo.placa, placa) == 0) {
-            return &atual->veiculo;
+            return 1;
         }
     }
-    return NULL;
-}
-
-int lista_contem(ListaEstacionamento *lista, const char *placa)
-{
-    return lista_buscar(lista, placa) != NULL;
+    return 0;
 }
 
 int lista_inserir(ListaEstacionamento *lista, const Veiculo *veiculo)
@@ -62,6 +100,25 @@ int lista_inserir(ListaEstacionamento *lista, const Veiculo *veiculo)
     lista->fim = novo;
     lista->qtde++;
     return 1;
+}
+
+int lista_buscar(const ListaEstacionamento *lista, const char *placa,
+                 Veiculo *encontrado)
+{
+    const NoEstacionamento *atual;
+
+    if (lista == NULL || placa == NULL) {
+        return 0;
+    }
+    for (atual = lista->inicio; atual != NULL; atual = atual->proximo) {
+        if (strcmp(atual->veiculo.placa, placa) == 0) {
+            if (encontrado != NULL) {
+                *encontrado = atual->veiculo;
+            }
+            return 1;
+        }
+    }
+    return 0;
 }
 
 int lista_remover(ListaEstacionamento *lista, const char *placa,
@@ -95,6 +152,19 @@ int lista_remover(ListaEstacionamento *lista, const char *placa,
     free(atual);
     lista->qtde--;
     return 1;
+}
+
+void lista_percorrer(const ListaEstacionamento *lista, ListaVisita visita,
+                     void *contexto)
+{
+    const NoEstacionamento *atual;
+
+    if (lista == NULL || visita == NULL) {
+        return;
+    }
+    for (atual = lista->inicio; atual != NULL; atual = atual->proximo) {
+        visita(&atual->veiculo, contexto);
+    }
 }
 
 void lista_limpar(ListaEstacionamento *lista)

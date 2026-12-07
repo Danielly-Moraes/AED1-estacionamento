@@ -97,7 +97,7 @@ static int ler_placa(char placa[TAM_PLACA])
     size_t i;
     int resultado;
 
-    resultado = ler_linha("Placa: ", placa, TAM_PLACA);
+    resultado = ler_linha("Placa (ABC-1234 ou ABC1D23): ", placa, TAM_PLACA);
     if (resultado != 1) {
         return resultado;
     }
@@ -132,20 +132,7 @@ static int salvar_estado(const ListaEstacionamento *lista,
 static int veiculo_em_uso(const ListaEstacionamento *lista,
                           const FilaEspera *fila, const char *placa)
 {
-    const NoEstacionamento *no_lista;
-    const NoFila *no_fila;
-
-    for (no_lista = lista->inicio; no_lista != NULL; no_lista = no_lista->proximo) {
-        if (strcmp(no_lista->veiculo.placa, placa) == 0) {
-            return 1;
-        }
-    }
-    for (no_fila = fila->inicio; no_fila != NULL; no_fila = no_fila->proximo) {
-        if (strcmp(no_fila->veiculo.placa, placa) == 0) {
-            return 1;
-        }
-    }
-    return 0;
+    return lista_buscar(lista, placa, NULL) || fila_buscar(fila, placa, NULL);
 }
 
 static void registrar_entrada(ListaEstacionamento *lista, FilaEspera *fila)
@@ -153,6 +140,7 @@ static void registrar_entrada(ListaEstacionamento *lista, FilaEspera *fila)
     Veiculo veiculo;
     int resposta;
     int opcao;
+    time_t instante;
 
     memset(&veiculo, 0, sizeof(veiculo));
     resposta = ler_placa(veiculo.placa);
@@ -160,7 +148,7 @@ static void registrar_entrada(ListaEstacionamento *lista, FilaEspera *fila)
         return;
     }
     if (resposta < 0) {
-        puts("Placa invalida (use ate 9 letras, numeros ou hifen).");
+        puts("Placa invalida; use o formato ABC-1234 ou ABC1D23.");
         return;
     }
     if (veiculo_em_uso(lista, fila, veiculo.placa)) {
@@ -186,12 +174,13 @@ static void registrar_entrada(ListaEstacionamento *lista, FilaEspera *fila)
         return;
     }
     veiculo.tipo = opcao;
-    if (!veiculo_hora_atual(&veiculo.hora_entrada)) {
+    if (!veiculo_hora_atual(&instante, &veiculo.hora_entrada)) {
         puts("Nao foi possivel obter o horario atual.");
         return;
     }
+    veiculo.instante_entrada = instante;
 
-    if (lista->qtde < lista->capacidade_maxima) {
+    if (lista_quantidade(lista) < lista_capacidade(lista)) {
         if (lista_inserir(lista, &veiculo) != 1) {
             puts("Nao foi possivel registrar o veiculo (memoria ou dados).");
             return;
@@ -223,10 +212,12 @@ static void registrar_saida(ListaEstacionamento *lista, FilaEspera *fila,
                             PilhaHistorico *historico, const Tarifas *tarifas)
 {
     char placa[TAM_PLACA];
+    Veiculo encontrado;
     Veiculo removido;
     RegistroHistorico registro;
     int resposta;
-    int agora;
+    time_t agora;
+    int hora_agora;
     int horas;
 
     resposta = ler_placa(placa);
@@ -234,26 +225,30 @@ static void registrar_saida(ListaEstacionamento *lista, FilaEspera *fila,
         return;
     }
     if (resposta < 0) {
-        puts("Placa invalida.");
+        puts("Placa invalida; use o formato ABC-1234 ou ABC1D23.");
         return;
     }
-    if (!veiculo_hora_atual(&agora)) {
+    if (!veiculo_hora_atual(&agora, &hora_agora)) {
         puts("Nao foi possivel obter o horario atual.");
         return;
     }
-    if (!lista_remover(lista, placa, &removido)) {
+    if (!lista_buscar(lista, placa, &encontrado)) {
         puts("Veiculo nao encontrado no patio.");
+        return;
+    }
+    if (!veiculo_calcular_permanencia(encontrado.instante_entrada, agora,
+                                      &registro.minutos_permanencia, &horas)) {
+        puts("Nao foi possivel calcular o tempo de permanencia; checkout cancelado.");
+        return;
+    }
+    if (!lista_remover(lista, placa, &removido)) {
+        puts("Nao foi possivel remover o veiculo do patio.");
         return;
     }
 
     registro.veiculo = removido;
-    registro.hora_saida = agora;
-    registro.minutos_permanencia = (agora - removido.hora_entrada + 24 * 60)
-                                   % (24 * 60);
-    horas = (registro.minutos_permanencia + 59) / 60;
-    if (horas < 1) {
-        horas = 1;
-    }
+    registro.hora_saida = hora_agora;
+    registro.instante_saida = agora;
     registro.valor_pago = tarifas->tarifa_primeira_hora +
         (horas - 1) * tarifas->tarifa_hora_adicional;
     if (!isfinite(registro.valor_pago)) {
@@ -273,43 +268,45 @@ static void registrar_saida(ListaEstacionamento *lista, FilaEspera *fila,
 
     printf("Checkout concluido. Permanencia: %d min; valor: R$ %.2f\n",
            registro.minutos_permanencia, registro.valor_pago);
-    if (fila->inicio != NULL) {
-        Veiculo proximo = fila->inicio->veiculo;
-        if (lista_inserir(lista, &proximo) == 1) {
-            if (fila_desenfileirar(fila, NULL)) {
-                printf("Veiculo %s movido da fila para o patio.\n", proximo.placa);
-            }
+    if (!fila_vazia(fila)) {
+        Veiculo proximo;
+        if (fila_frente(fila, &proximo) &&
+            lista_inserir(lista, &proximo) == 1 &&
+            fila_desenfileirar(fila, NULL)) {
+            printf("Veiculo %s movido da fila para o patio.\n", proximo.placa);
         } else {
             fprintf(stderr, "Falha ao mover o primeiro veiculo da fila para o patio.\n");
         }
     }
 }
 
+static void imprimir_veiculo_patio(const Veiculo *veiculo, void *contexto)
+{
+    char hora[6];
+    (void)contexto;
+
+    veiculo_formatar_hora(veiculo->hora_entrada, hora, sizeof(hora));
+    printf("%-9s | %-29s | %-19s | entrada %s | %s\n",
+           veiculo->placa, veiculo->modelo, veiculo->cor, hora,
+           veiculo->tipo == 1 ? "Carro" : "Moto");
+}
+
 static void listar_patio(const ListaEstacionamento *lista)
 {
-    const NoEstacionamento *atual;
-    char hora[6];
-
-    if (lista->inicio == NULL) {
+    if (lista_quantidade(lista) == 0) {
         puts("Nao ha veiculos estacionados.");
         return;
     }
     printf("\nPatio: %lu/%lu vagas ocupadas\n",
-           (unsigned long)lista->qtde,
-           (unsigned long)lista->capacidade_maxima);
-    for (atual = lista->inicio; atual != NULL; atual = atual->proximo) {
-        veiculo_formatar_hora(atual->veiculo.hora_entrada, hora, sizeof(hora));
-        printf("%-9s | %-29s | %-19s | entrada %s | %s\n",
-               atual->veiculo.placa, atual->veiculo.modelo,
-               atual->veiculo.cor, hora,
-               atual->veiculo.tipo == 1 ? "Carro" : "Moto");
-    }
+           (unsigned long)lista_quantidade(lista),
+           (unsigned long)lista_capacidade(lista));
+    lista_percorrer(lista, imprimir_veiculo_patio, NULL);
 }
 
 static void consultar_veiculo(ListaEstacionamento *lista, FilaEspera *fila)
 {
     char placa[TAM_PLACA];
-    Veiculo *veiculo;
+    Veiculo veiculo;
     int resposta;
 
     resposta = ler_placa(placa);
@@ -317,66 +314,102 @@ static void consultar_veiculo(ListaEstacionamento *lista, FilaEspera *fila)
         return;
     }
     if (resposta < 0) {
-        puts("Placa invalida.");
+        puts("Placa invalida; use o formato ABC-1234 ou ABC1D23.");
         return;
     }
-    veiculo = lista_buscar(lista, placa);
-    if (veiculo != NULL) {
+    if (lista_buscar(lista, placa, &veiculo)) {
         printf("Veiculo %s esta no patio (entrada %02d:%02d).\n",
-               veiculo->placa, veiculo->hora_entrada / 60,
-               veiculo->hora_entrada % 60);
+               veiculo.placa, veiculo.hora_entrada / 60,
+               veiculo.hora_entrada % 60);
         return;
     }
-    veiculo = fila_buscar(fila, placa);
-    if (veiculo != NULL) {
+    if (fila_buscar(fila, placa, &veiculo)) {
         puts("Veiculo esta na fila de espera.");
     } else {
         puts("Veiculo nao encontrado.");
     }
 }
 
+static void imprimir_veiculo_fila(const Veiculo *veiculo, void *contexto)
+{
+    size_t *posicao = (size_t *)contexto;
+
+    printf("%lu. %s | %s | %s\n", (unsigned long)(*posicao)++,
+           veiculo->placa, veiculo->modelo, veiculo->cor);
+}
+
 static void listar_fila(const FilaEspera *fila)
 {
-    const NoFila *atual;
     size_t posicao = 1;
 
-    if (fila->inicio == NULL) {
+    if (fila_vazia(fila)) {
         puts("Fila de espera vazia.");
         return;
     }
     puts("Fila de espera (ordem de chegada):");
-    for (atual = fila->inicio; atual != NULL; atual = atual->proximo) {
-        printf("%lu. %s | %s | %s\n", (unsigned long)posicao++,
-               atual->veiculo.placa, atual->veiculo.modelo, atual->veiculo.cor);
+    fila_percorrer(fila, imprimir_veiculo_fila, &posicao);
+}
+
+typedef struct {
+    time_t agora;
+    size_t posicao;
+    double total_dia;
+} ContextoRelatorio;
+
+static void imprimir_registro(const RegistroHistorico *registro,
+                              void *contexto)
+{
+    ContextoRelatorio *relatorio = (ContextoRelatorio *)contexto;
+    char entrada[32];
+    char saida[32];
+    char hora_entrada[6];
+    char hora_saida[6];
+
+    if (registro->instante_saida == (time_t)0) {
+        snprintf(entrada, sizeof(entrada), "data desconhecida");
+        snprintf(saida, sizeof(saida), "data desconhecida");
+    } else {
+        veiculo_formatar_data(registro->veiculo.instante_entrada, entrada,
+                              sizeof(entrada));
+        veiculo_formatar_data(registro->instante_saida, saida, sizeof(saida));
+    }
+    veiculo_formatar_hora(registro->veiculo.hora_entrada, hora_entrada,
+                          sizeof(hora_entrada));
+    veiculo_formatar_hora(registro->hora_saida, hora_saida,
+                          sizeof(hora_saida));
+    printf("%lu. %s | %s | %s %s-%s %s | %d min | R$ %.2f\n",
+           (unsigned long)relatorio->posicao++, registro->veiculo.placa,
+           registro->veiculo.modelo, entrada, hora_entrada, saida, hora_saida,
+           registro->minutos_permanencia, registro->valor_pago);
+    if (veiculo_mesmo_dia(registro->instante_saida, relatorio->agora)) {
+        relatorio->total_dia += registro->valor_pago;
     }
 }
 
 static void relatorio_historico(const PilhaHistorico *historico)
 {
-    const NoHistorico *atual;
-    double total = 0.0;
-    size_t posicao = 1;
-    char entrada[6];
-    char saida[6];
+    ContextoRelatorio relatorio;
+    time_t instante_atual;
+    int hora_atual;
+    char data[32];
 
-    if (historico->topo == NULL) {
-        puts("Ainda nao ha atendimentos finalizados.");
+    if (!veiculo_hora_atual(&instante_atual, &hora_atual)) {
+        puts("Nao foi possivel obter a data atual para o relatorio.");
         return;
     }
-    puts("Historico (mais recente primeiro):");
-    for (atual = historico->topo; atual != NULL; atual = atual->proximo) {
-        veiculo_formatar_hora(atual->registro.veiculo.hora_entrada,
-                              entrada, sizeof(entrada));
-        veiculo_formatar_hora(atual->registro.hora_saida,
-                              saida, sizeof(saida));
-        printf("%lu. %s | %s | %s-%s | %d min | R$ %.2f\n",
-               (unsigned long)posicao++, atual->registro.veiculo.placa,
-               atual->registro.veiculo.modelo, entrada, saida,
-               atual->registro.minutos_permanencia,
-               atual->registro.valor_pago);
-        total += atual->registro.valor_pago;
+    (void)hora_atual;
+    relatorio.agora = instante_atual;
+    relatorio.posicao = 1;
+    relatorio.total_dia = 0.0;
+    veiculo_formatar_data(instante_atual, data, sizeof(data));
+    if (pilha_vazia(historico)) {
+        puts("Ainda nao ha atendimentos finalizados.");
+    } else {
+        puts("Historico (mais recente primeiro):");
+        pilha_percorrer(historico, imprimir_registro, &relatorio);
     }
-    printf("Total arrecadado registrado: R$ %.2f\n", total);
+    printf("Faturamento de hoje (%s): R$ %.2f\n", data,
+           relatorio.total_dia);
 }
 
 static void configurar(ListaEstacionamento *lista, FilaEspera *fila,
@@ -392,7 +425,7 @@ static void configurar(ListaEstacionamento *lista, FilaEspera *fila,
         return;
     }
     if (resposta < 0 || capacidade <= 0 ||
-        (size_t)capacidade < lista->qtde) {
+        (size_t)capacidade < lista_quantidade(lista)) {
         puts("Capacidade invalida ou menor que a ocupacao atual.");
         return;
     }
@@ -412,12 +445,19 @@ static void configurar(ListaEstacionamento *lista, FilaEspera *fila,
         puts("Tarifa invalida.");
         return;
     }
-    lista->capacidade_maxima = (size_t)capacidade;
+    if (!lista_definir_capacidade(lista, (size_t)capacidade)) {
+        puts("Nao foi possivel atualizar a capacidade.");
+        return;
+    }
     tarifas->tarifa_primeira_hora = primeira_hora;
     tarifas->tarifa_hora_adicional = adicional;
 
-    while (lista->qtde < lista->capacidade_maxima && fila->inicio != NULL) {
-        Veiculo proximo = fila->inicio->veiculo;
+    while (lista_quantidade(lista) < lista_capacidade(lista) &&
+           !fila_vazia(fila)) {
+        Veiculo proximo;
+        if (!fila_frente(fila, &proximo)) {
+            break;
+        }
         if (lista_inserir(lista, &proximo) != 1) {
             break;
         }
@@ -450,7 +490,7 @@ static void carregar_estado(ListaEstacionamento *lista, FilaEspera *fila,
         fprintf(stderr, "Aviso: nao foi possivel carregar %s; usando patio vazio.\n",
                 ARQUIVO_PATIO);
         lista_limpar(lista);
-        lista->capacidade_maxima = 10;
+        lista_definir_capacidade(lista, 10);
     } else if (resultado == 0) {
         puts("Arquivo de patio inexistente; iniciando com 10 vagas.");
     }
@@ -470,20 +510,27 @@ static void carregar_estado(ListaEstacionamento *lista, FilaEspera *fila,
 
 int main(void)
 {
-    ListaEstacionamento lista;
-    FilaEspera fila;
-    PilhaHistorico historico;
+    ListaEstacionamento *lista;
+    FilaEspera *fila;
+    PilhaHistorico *historico;
     Tarifas tarifas;
     int opcao;
     int leitura;
     int executando = 1;
 
-    lista_inicializar(&lista, 10);
-    fila_inicializar(&fila);
-    pilha_inicializar(&historico);
+    lista = lista_criar(10);
+    fila = fila_criar();
+    historico = pilha_criar();
+    if (lista == NULL || fila == NULL || historico == NULL) {
+        fprintf(stderr, "Nao foi possivel alocar as estruturas do sistema.\n");
+        lista_destruir(lista);
+        fila_destruir(fila);
+        pilha_destruir(historico);
+        return 1;
+    }
     tarifas.tarifa_primeira_hora = 10.0;
     tarifas.tarifa_hora_adicional = 5.0;
-    carregar_estado(&lista, &fila, &historico, &tarifas);
+    carregar_estado(lista, fila, historico, &tarifas);
 
     while (executando) {
         exibir_menu();
@@ -497,32 +544,32 @@ int main(void)
         }
         switch (opcao) {
         case 1:
-            registrar_entrada(&lista, &fila);
-            if (!salvar_estado(&lista, &fila, &historico, &tarifas)) {
+            registrar_entrada(lista, fila);
+            if (!salvar_estado(lista, fila, historico, &tarifas)) {
                 fprintf(stderr, "Aviso: o estado atual pode nao estar persistido.\n");
             }
             break;
         case 2:
-            registrar_saida(&lista, &fila, &historico, &tarifas);
-            if (!salvar_estado(&lista, &fila, &historico, &tarifas)) {
+            registrar_saida(lista, fila, historico, &tarifas);
+            if (!salvar_estado(lista, fila, historico, &tarifas)) {
                 fprintf(stderr, "Aviso: o estado atual pode nao estar persistido.\n");
             }
             break;
         case 3:
-            listar_patio(&lista);
+            listar_patio(lista);
             break;
         case 4:
-            consultar_veiculo(&lista, &fila);
+            consultar_veiculo(lista, fila);
             break;
         case 5:
-            listar_fila(&fila);
+            listar_fila(fila);
             break;
         case 6:
-            relatorio_historico(&historico);
+            relatorio_historico(historico);
             break;
         case 7:
-            configurar(&lista, &fila, &tarifas);
-            if (!salvar_estado(&lista, &fila, &historico, &tarifas)) {
+            configurar(lista, fila, &tarifas);
+            if (!salvar_estado(lista, fila, historico, &tarifas)) {
                 fprintf(stderr, "Aviso: o estado atual pode nao estar persistido.\n");
             }
             break;
@@ -534,12 +581,12 @@ int main(void)
         }
     }
 
-    if (!salvar_estado(&lista, &fila, &historico, &tarifas)) {
+    if (!salvar_estado(lista, fila, historico, &tarifas)) {
         fprintf(stderr, "Falha ao persistir completamente o estado ao encerrar.\n");
     }
-    lista_limpar(&lista);
-    fila_limpar(&fila);
-    pilha_limpar(&historico);
+    lista_destruir(lista);
+    fila_destruir(fila);
+    pilha_destruir(historico);
     puts("Estado salvo. Sistema encerrado.");
     return 0;
 }

@@ -3,14 +3,38 @@
 #include <stdlib.h>
 #include <string.h>
 
-void fila_inicializar(FilaEspera *fila)
+typedef struct NoFila {
+    Veiculo veiculo;
+    struct NoFila *proximo;
+} NoFila;
+
+struct FilaEspera {
+    NoFila *inicio;
+    NoFila *fim;
+};
+
+FilaEspera *fila_criar(void)
 {
-    if (fila == NULL) {
-        return;
+    FilaEspera *fila = (FilaEspera *)malloc(sizeof(FilaEspera));
+
+    if (fila != NULL) {
+        fila->inicio = NULL;
+        fila->fim = NULL;
     }
-    fila->inicio = NULL;
-    fila->fim = NULL;
-    fila->qtde = 0;
+    return fila;
+}
+
+void fila_destruir(FilaEspera *fila)
+{
+    if (fila != NULL) {
+        fila_limpar(fila);
+        free(fila);
+    }
+}
+
+int fila_vazia(const FilaEspera *fila)
+{
+    return fila == NULL || fila->inicio == NULL;
 }
 
 int fila_enfileirar(FilaEspera *fila, const Veiculo *veiculo)
@@ -32,7 +56,6 @@ int fila_enfileirar(FilaEspera *fila, const Veiculo *veiculo)
         fila->fim->proximo = novo;
     }
     fila->fim = novo;
-    fila->qtde++;
     return 1;
 }
 
@@ -51,33 +74,56 @@ int fila_desenfileirar(FilaEspera *fila, Veiculo *veiculo)
     if (fila->inicio == NULL) {
         fila->fim = NULL;
     }
-    fila->qtde--;
     free(removido);
     return 1;
 }
 
-Veiculo *fila_buscar(FilaEspera *fila, const char *placa)
+int fila_frente(const FilaEspera *fila, Veiculo *veiculo)
 {
-    NoFila *atual;
+    if (fila == NULL || fila->inicio == NULL || veiculo == NULL) {
+        return 0;
+    }
+    *veiculo = fila->inicio->veiculo;
+    return 1;
+}
+
+int fila_buscar(const FilaEspera *fila, const char *placa,
+                Veiculo *encontrado)
+{
+    const NoFila *atual;
 
     if (fila == NULL || placa == NULL) {
-        return NULL;
+        return 0;
     }
     for (atual = fila->inicio; atual != NULL; atual = atual->proximo) {
         if (strcmp(atual->veiculo.placa, placa) == 0) {
-            return &atual->veiculo;
+            if (encontrado != NULL) {
+                *encontrado = atual->veiculo;
+            }
+            return 1;
         }
     }
-    return NULL;
+    return 0;
+}
+
+void fila_percorrer(const FilaEspera *fila, FilaVisita visita,
+                    void *contexto)
+{
+    const NoFila *atual;
+
+    if (fila == NULL || visita == NULL) {
+        return;
+    }
+    for (atual = fila->inicio; atual != NULL; atual = atual->proximo) {
+        visita(&atual->veiculo, contexto);
+    }
 }
 
 void fila_limpar(FilaEspera *fila)
 {
-    Veiculo ignorado;
-
     if (fila == NULL) {
         return;
     }
-    while (fila_desenfileirar(fila, &ignorado)) {
+    while (fila_desenfileirar(fila, NULL)) {
     }
 }
